@@ -1,1 +1,13 @@
-
+{
+  "name": "gauge-vision-web",
+  "version": "1.0.0",
+  "description": "Analog (RF-DETR ONNX) & Digital (PaddleOCR) Gauge Reader Web App",
+  "main": "testsrv.js",
+  "scripts": {
+    "start": "node testsrv.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.19.2"
+  }
+}
