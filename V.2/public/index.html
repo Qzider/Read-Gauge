@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GaugeVision — Analog & Digital Gauge Reader</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 20px; }
+    .container { max-width: 1100px; margin: 0 auto; display: grid; grid-template-columns: 1fr 340px; gap: 20px; }
+    @media (max-width: 900px) { .container { grid-template-columns: 1fr; } }
+    header { max-width: 1100px; margin: 0 auto 16px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
+    h1 { margin: 0; font-size: 1.4rem; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+    button { background: #334155; color: var(--text); border: 1px solid #475569; padding: 8px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; }
+    button:hover { background: #475569; }
+    button.active, button.primary { background: var(--accent); color: #0f172a; border-color: var(--accent); }
+    button.primary:disabled { opacity: 0.5; cursor: not-allowed; }
+    canvas { width: 100%; max-height: 520px; background: #020617; border-radius: 8px; border: 1px solid var(--border); display: block; }
+    .row { display: flex; gap: 8px; align-items: center; margin: 10px 0; flex-wrap: wrap; }
+    label { font-size: 0.85rem; color: var(--muted); }
+    input[type="number"], input[type="text"] { width: 90px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); background: #0f172a; color: var(--text); }
+    .value-box { font-size: 2.2rem; font-weight: 800; color: var(--ok); text-align: center; padding: 14px; background: #0f172a; border-radius: 10px; border: 1px solid var(--border); margin: 10px 0; }
+    pre { background: #020617; padding: 10px; border-radius: 8px; font-size: 0.78rem; overflow-x: auto; max-height: 220px; color: #cbd5e1; }
+    .status { font-size: 0.85rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>GaugeVision Web App</h1>
+      <div class="status" id="statusText">พร้อมใช้งาน — รองรับ Analog (RF-DETR ONNX) & Digital (PaddleOCR)</div>
+    </div>
+    <input type="file" id="fileInput" accept="image/*" />
+  </header>
+
+  <div class="container">
+    <div class="card">
+      <div class="tabs">
+        <button id="tabAnalog" class="active">Analog (RF-DETR)</button>
+        <button id="tabDigital">Digital (PaddleOCR)</button>
+      </div>
+      <canvas id="canvas" width="640" height="480"></canvas>
+      <div class="row" id="analogControls">
+        <label>Min: <input type="number" id="minVal" value="0" /></label>
+        <label>Max: <input type="number" id="maxVal" value="100" /></label>
+        <label>Conf: <input type="number" id="confVal" value="0.35" step="0.05" min="0.05" max="0.99" /></label>
+        <button class="primary" id="btnInfer">Auto-Detect (RF-DETR)</button>
+      </div>
+      <div class="row" id="digitalControls" style="display:none;">
+        <button class="primary" id="btnOcr">อ่านตัวเลข (PaddleOCR)</button>
+        <span class="status">ระบบจะส่งภาพหน้าปัดไปประมวลผลที่ Backend /api/ocr</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="font-size:0.9rem;color:var(--muted);">ค่าที่อ่านได้</div>
+      <div class="value-box" id="readValue">--</div>
+      <div class="row" style="justify-content:space-between;">
+        <button id="btnSaveLog">บันทึกค่า</button>
+        <button id="btnExportCsv">Export CSV</button>
+      </div>
+      <h3 style="margin:14px 0 6px;font-size:0.95rem;">ผลลัพธ์ JSON</h3>
+      <pre id="jsonOut">{}</pre>
+      <h3 style="margin:14px 0 6px;font-size:0.95rem;">ประวัติ (<span id="logCount">0</span>)</h3>
+      <pre id="logOut">ยังไม่มีข้อมูล</pre>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const statusText = document.getElementById('statusText');
+    const readValueEl = document.getElementById('readValue');
+    const jsonOut = document.getElementById('jsonOut');
+    const logOut = document.getElementById('logOut');
+    const logCount = document.getElementById('logCount');
+
+    let currentImg = null;
+    let mode = 'analog';
+    let lastResult = null;
+    const logs = [];
+
+    const COLORS = {
+      Center: '#06b6d4',
+      Gauge: '#a3e635',
+      Max: '#f97316',
+      Min: '#f43f5e',
+      Pointer: '#a855f7'
+    };
+
+    document.getElementById('tabAnalog').onclick = () => {
+      mode = 'analog';
+      document.getElementById('tabAnalog').classList.add('active');
+      document.getElementById('tabDigital').classList.remove('active');
+      document.getElementById('analogControls').style.display = 'flex';
+      document.getElementById('digitalControls').style.display = 'none';
+    };
+
+    document.getElementById('tabDigital').onclick = () => {
+      mode = 'digital';
+      document.getElementById('tabDigital').classList.add('active');
+      document.getElementById('tabAnalog').classList.remove('active');
+      document.getElementById('analogControls').style.display = 'none';
+      document.getElementById('digitalControls').style.display = 'flex';
+    };
+
+    document.getElementById('fileInput').onchange = (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const img = new Image();
+      img.onload = () => {
+        currentImg = img;
+        canvas.width = img.width;
+        canvas.height = img.height;
+        ctx.drawImage(img, 0, 0);
+        statusText.textContent = `โหลดรูปแล้ว (${img.width}×${img.height})`;
+      };
+      img.src = URL.createObjectURL(file);
+    };
+
+    function imageToTensorBase64(img) {
+      const size = 512;
+      const off = document.createElement('canvas');
+      off.width = size;
+      off.height = size;
+      const octx = off.getContext('2d');
+      octx.drawImage(img, 0, 0, size, size);
+      const data = octx.getImageData(0, 0, size, size).data;
+
+      const mean = [0.485, 0.456, 0.406];
+      const std = [0.229, 0.224, 0.225];
+      const tensor = new Float32Array(3 * size * size);
+      const plane = size * size;
+
+      for (let i = 0; i < plane; i++) {
+        tensor[i] = (data[i * 4] / 255 - mean[0]) / std[0];
+        tensor[plane + i] = (data[i * 4 + 1] / 255 - mean[1]) / std[1];
+        tensor[2 * plane + i] = (data[i * 4 + 2] / 255 - mean[2]) / std[2];
+      }
+
+      const bytes = new Uint8Array(tensor.buffer);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      }
+      return btoa(bin);
+    }
+
+    document.getElementById('btnInfer').onclick = async () => {
+      if (!currentImg) return alert('กรุณาอัปโหลดรูปภาพก่อน');
+      statusText.textContent = 'กำลังประมวลผล RF-DETR ONNX...';
+      try {
+        const tensorBase64 = imageToTensorBase64(currentImg);
+        const res = await fetch('/api/infer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tensorBase64,
+            minVal: Number(document.getElementById('minVal').value),
+            maxVal: Number(document.getElementById('maxVal').value),
+            confThreshold: Number(document.getElementById('confVal').value)
+          })
+        });
+        const data = await res.json();
+        lastResult = { mode: 'analog', data };
+        jsonOut.textContent = JSON.stringify(data, null, 2);
+
+        ctx.drawImage(currentImg, 0, 0);
+        const dets = data.detections || {};
+        Object.values(dets).forEach((d) => {
+          const x = (d.cx - d.w / 2) * canvas.width;
+          const y = (d.cy - d.h / 2) * canvas.height;
+          const w = d.w * canvas.width;
+          const h = d.h * canvas.height;
+          ctx.strokeStyle = COLORS[d.className] || '#fff';
+          ctx.lineWidth = 3;
+          ctx.strokeRect(x, y, w, h);
+          ctx.fillStyle = COLORS[d.className] || '#fff';
+          ctx.font = 'bold 16px sans-serif';
+          ctx.fillText(`${d.className} ${(d.score * 100).toFixed(0)}%`, x + 4, Math.max(18, y - 6));
+        });
+
+        readValueEl.textContent = data.reading ? data.reading.value : 'ไม่พบครบ 4 จุด';
+        statusText.textContent = 'ประมวลผล Analog เสร็จสิ้น';
+      } catch (err) {
+        statusText.textContent = 'เชื่อมต่อ /api/infer ไม่สำเร็จ';
+        jsonOut.textContent = String(err);
+      }
+    };
+
+    document.getElementById('btnOcr').onclick = async () => {
+      if (!currentImg) return alert('กรุณาอัปโหลดรูปภาพก่อน');
+      statusText.textContent = 'กำลังอ่านตัวเลขด้วย PaddleOCR...';
+      try {
+        const res = await fetch('/api/ocr', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ imageBase64: canvas.toDataURL('image/png') })
+        });
+        const data = await res.json();
+        lastResult = { mode: 'digital', data };
+        jsonOut.textContent = JSON.stringify(data, null, 2);
+
+        const texts = (data.results || []).map(r => r.text).join(' ');
+        readValueEl.textContent = texts || 'ไม่พบตัวเลข';
+        statusText.textContent = 'อ่านค่า Digital เสร็จสิ้น';
+      } catch (err) {
+        statusText.textContent = 'เชื่อมต่อ /api/ocr ไม่สำเร็จ';
+        jsonOut.textContent = String(err);
+      }
+    };
+
+    document.getElementById('btnSaveLog').onclick = () => {
+      if (!lastResult) return;
+      logs.push({ time: new Date().toISOString(), mode: lastResult.mode, value: readValueEl.textContent });
+      logCount.textContent = logs.length;
+      logOut.textContent = logs.map(l => `${l.time} | ${l.mode} | ${l.value}`).join('\n');
+    };
+
+    document.getElementById('btnExportCsv').onclick = () => {
+      if (!logs.length) return;
+      const csv = 'time,mode,value\n' + logs.map(l => `"${l.time}","${l.mode}","${l.value}"`).join('\n');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+      a.download = 'gauge_logs.csv';
+      a.click();
+    };
+  </script>
+</body>
+</html>
